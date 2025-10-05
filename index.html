@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AR's ChatBot</title>
+    <!-- Tailwind CSS for modern styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Marked.js to render Markdown from the bot's response -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <style>
+        /* A simple scrollbar style for the chat window */
+        .chat-container::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .chat-container::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+
+        .chat-container::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 4px;
+        }
+
+        .chat-container::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+
+        /* Styles for the bot's response content, like lists and links */
+        .prose ul {
+            list-style-type: disc;
+            padding-left: 20px;
+            margin-top: 10px;
+        }
+
+        .prose ol {
+            list-style-type: decimal;
+            padding-left: 20px;
+            margin-top: 10px;
+        }
+
+        .prose a {
+            color: #3b82f6;
+            text-decoration: underline;
+        }
+
+        /* A simple spinning animation for the loading indicator */
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .loader {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            border-left-color: #3498db;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+    </style>
+</head>
+
+<body class="bg-gray-100 font-sans flex items-center justify-center min-h-screen">
+    <div class="w-full max-w-2xl mx-4 bg-white rounded-lg shadow-xl flex flex-col h-[80vh]">
+        <!-- Header Section -->
+        <div class="bg-gradient-to-r from-blue-500 to-indigo-600 text-white p-4 rounded-t-lg">
+            <h1 class="text-2xl font-bold text-center">AR.AI</h1>
+        </div>
+
+        <!-- Chat Messages Container -->
+        <div id="chat-container" class="chat-container flex-1 p-6 overflow-y-auto">
+            <!-- Initial bot message -->
+            <div class="flex justify-start mb-4">
+                <div class="bg-gray-200 text-gray-800 p-3 rounded-lg max-w-lg prose">
+                    <p>Hello! How can I help you today?</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Loading Indicator (hidden by default) -->
+        <div id="loading" class="hidden flex items-center justify-start p-6">
+             <div class="flex justify-start mb-4 w-full">
+                <div class="bg-gray-200 text-gray-800 p-3 rounded-lg flex items-center space-x-2">
+                    <div class="loader"></div>
+                    <span>Thinking...</span>
+                </div>
+            </div>
+        </div>
+
+
+        <!-- Input Form -->
+        <div class="p-4 bg-gray-50 border-t border-gray-200 rounded-b-lg">
+            <div class="flex items-center space-x-3">
+                <input type="text" id="userInput" class="flex-1 p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Enter your question..." onkeydown="handleKeydown(event)" />
+                <button onclick="sendMessage()" class="bg-blue-500 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors">
+                    Ask!
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('userInput');
+        const loadingIndicator = document.getElementById('loading');
+        
+        // --- START: GEMINI API CONFIGURATION ---
+        // IMPORTANT: Replace with your actual Gemini API Key
+        const GEMINI_API_KEY = "Your API Key HERE";
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${GEMINI_API_KEY}`;
+        // --- END: GEMINI API CONFIGURATION ---
+
+        
+        // Utility function to pause execution
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+        // This function will fetch from the API with a retry mechanism for rate limiting
+        async function fetchWithExponentialBackoff(url, options, maxRetries = 5, initialDelay = 1000) {
+            let attempt = 0;
+            let delay = initialDelay;
+
+            while (attempt < maxRetries) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.status === 429) {
+                        console.warn(`Rate limited. Retrying in ${delay}ms...`);
+                        await sleep(delay);
+                        attempt++;
+                        delay *= 2; 
+                        continue;
+                    }
+                    return response;
+                } catch (error) {
+                    if (attempt >= maxRetries - 1) {
+                         throw error;
+                    }
+                    console.error("Network error, retrying...", error);
+                    await sleep(delay);
+                    attempt++;
+                    delay *= 2;
+                }
+            }
+            throw new Error(`Failed to fetch after ${maxRetries} attempts.`);
+        }
+
+
+        // This function handles the sending of the message
+        async function sendMessage() {
+            const userMessage = userInput.value.trim();
+            if (!userMessage) return;
+
+            appendMessage(userMessage, 'user');
+            userInput.value = '';
+            loadingIndicator.classList.remove('hidden');
+
+            try {
+                // Construct the request payload in the format Gemini API expects
+                const payload = {
+                    contents: [{
+                        parts: [{
+                            text: userMessage
+                        }]
+                    }]
+                };
+
+                // Fetch the response from the Gemini API using our retry function
+                const response = await fetchWithExponentialBackoff(
+                    API_URL, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify(payload),
+                    },
+                );
+                
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(`API Error: ${response.status} - ${errorData.error?.message || 'Unknown error'}`);
+                }
+
+                const data = await response.json();
+
+                // Extract the response text from the Gemini API's response structure
+                const botResponse = data.candidates?.[0]?.content?.parts?.[0]?.text || 'Sorry, I could not get a response.';
+
+                appendMessage(botResponse, 'bot');
+
+            } catch (error) {
+                console.error("Error details:", error);
+                const errorMessage = `Error: ${error.message}. Please check your API key and the console for more details.`;
+                appendMessage(errorMessage, 'bot-error');
+            } finally {
+                loadingIndicator.classList.add('hidden');
+            }
+        }
+
+        // This function adds a new message bubble to the chat window
+        function appendMessage(content, sender) {
+            const messageWrapper = document.createElement('div');
+            const messageBubble = document.createElement('div');
+            
+            if (sender === 'user') {
+                messageWrapper.className = 'flex justify-end mb-4';
+                messageBubble.className = 'bg-blue-500 text-white p-3 rounded-lg max-w-lg';
+                messageBubble.textContent = content;
+            } else if (sender === 'bot-error') {
+                 messageWrapper.className = 'flex justify-start mb-4';
+                 messageBubble.className = 'bg-red-200 text-red-800 p-3 rounded-lg max-w-lg prose';
+                 messageBubble.textContent = content;
+            } 
+            else { // 'bot'
+                messageWrapper.className = 'flex justify-start mb-4';
+                messageBubble.className = 'bg-gray-200 text-gray-800 p-3 rounded-lg max-w-lg prose';
+                messageBubble.innerHTML = marked.parse(content);
+            }
+            
+            messageWrapper.appendChild(messageBubble);
+            chatContainer.appendChild(messageWrapper);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        // Allows sending message by pressing the "Enter" key
+        function handleKeydown(event) {
+            if (event.key === "Enter") {
+                sendMessage();
+            }
+        }
+    </script>
+</body>
+
+</html>
+
